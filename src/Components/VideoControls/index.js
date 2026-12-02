@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import {
   StyleSheet,
@@ -16,6 +16,11 @@ import ActivityIndicator from '@/Components/ActivityIndicator'
 import TrackPlayer, { useProgress } from 'react-native-track-player'
 import { navigateAndReset } from '@/Navigators/Root'
 import UserPrompt from '@/Store/Player/UserPrompt'
+import { store } from '@/Store'
+import {
+  buildWalkQueueData,
+  clearPhotoCheckpoint,
+} from '@/Utils/walkQueue'
 
 const debug = false
 const PLAYER_HEIGHT = 200
@@ -29,14 +34,6 @@ const timeToString = time => {
   const seconds = Math.floor(time % 60)
   return str_pad_left(minutes, '0', 2) + ':' + str_pad_left(seconds, '0', 2)
 }
-
-const createTrack = (item, id) => ({
-  id: id || item.id,
-  url: item.srcUri,
-  title: item.title,
-  artist: 'The Walks',
-  artwork: item.iconUri,
-})
 
 const CloseButton = ({ onPress }) => {
   const { Fonts, Gutters } = useTheme()
@@ -89,72 +86,14 @@ const VideoControl = () => {
   const progress = useProgress()
   const [setup, setSetup] = useState(true)
   const [selection, setSelection] = useState([])
+  const lastInitializedWalkRef = useRef(null)
 
   const buildWalk = useCallback(
     (_walk, parentId) => {
-      dispatch(ChangePlayer.action({ setup: true }))
+      dispatch(ChangePlayer.action({ setup: true, selectedMediaId: _walk.id }))
 
-      const rawPrompts = _walk.userPrompt || []
-      // Prologue setup prompts appear at the start of the walk (e.g. Park, Supermarkt, Spielplatz).
-      // They have triggerTime 0 (with a known typo of 9 for Supermarkt B prompt 2 in de.md).
-      // Mid-walk prompts all have triggerTime >= 60.
-      const firstMidWalkIdx = rawPrompts.findIndex(
-        p => typeof p.triggerTime === 'number' && p.triggerTime >= 60,
-      )
-      const prologueCutoff =
-        firstMidWalkIdx === -1
-          ? (rawPrompts[0]?.triggerTime === 0 ? rawPrompts.length : 0)
-          : (rawPrompts[0]?.triggerTime === 0 ? firstMidWalkIdx : 0)
-
-      const rawPrologues = rawPrompts.slice(0, prologueCutoff)
-      const rawMidWalk = rawPrompts.slice(prologueCutoff)
-
-      const prologues = rawPrologues.map((prompt, i) => ({
-        ...prompt,
-        triggerTime: 0,
-        index: i,
-        prologueIndex: i,
-        prologueTotal: rawPrologues.length,
-        isPrologue: true,
-        isLastPrologue: i === rawPrologues.length - 1,
-        isLast: rawMidWalk.length === 0 && i === rawPrologues.length - 1,
-        parentId,
-        activeWalk,
-      }))
-
-      const midWalkPrompts = rawMidWalk.map((prompt, k) => ({
-        ...prompt,
-        index: prologueCutoff + k,
-        midWalkIndex: k,
-        isPrologue: false,
-        isLastPrologue: false,
-        isLast: k === rawMidWalk.length - 1,
-        parentId,
-        activeWalk,
-      }))
-
-      const allPrompts = [...prologues, ...midWalkPrompts]
-
-      // Build the audio queue: only mid-walk prompts are interleaved with walk segments.
-      // Prologue prompts are setup screens handled in sequence before playback starts,
-      // avoiding duplicate ExoPlayer network streams and audio bleeding in between.
-      const tracks = [createTrack(_walk, `${_walk.id}#seg0`)]
-      midWalkPrompts.forEach((prompt, k) => {
-        const isLast = k === midWalkPrompts.length - 1
-        tracks.push(
-          createTrack(
-            {
-              srcUri: prompt.srcUri,
-              title: prompt.title,
-              iconUri: _walk.iconUri,
-            },
-            `${_walk.id}#p${prompt.index}`,
-          ),
-        )
-        if (!isLast) {
-          tracks.push(createTrack(_walk, `${_walk.id}#seg${k + 1}`))
-        }
-      })
+      const { prologues, midWalkPrompts, allPrompts, tracks } =
+        buildWalkQueueData(_walk, parentId, activeWalk)
 
       TrackPlayer.add(tracks).then(async () => {
         dispatch(
@@ -190,19 +129,40 @@ const VideoControl = () => {
 
   useEffect(() => {
     const _setup = async () => {
+      if (!activeWalk) {
+        lastInitializedWalkRef.current = null
+        setSetup(true)
+        if ((await TrackPlayer.getQueue()).length) {
+          console.log('resetting')
+          await TrackPlayer.reset()
+          dispatch(ChangePlayer.action({ position: null }))
+        }
+        return
+      }
+      if (!walk) {
+        return
+      }
+      // Guard against background FetchWalks updates re-triggering setup for an active/restored walk
+      if (lastInitializedWalkRef.current === activeWalk) {
+        return
+      }
+      lastInitializedWalkRef.current = activeWalk
+      if (store.getState().player.restored) {
+        setSetup(false)
+        dispatch(ChangePlayer.action({ restored: false }))
+        return
+      }
       setSetup(true)
       if ((await TrackPlayer.getQueue()).length) {
         console.log('resetting')
         await TrackPlayer.reset()
         dispatch(ChangePlayer.action({ position: null }))
       }
-      if (walk) {
-        console.log('useEffect walk', activeWalk)
-        if (typeof walk.data.srcUri === 'string') {
-          buildWalk(walk.data)
-        } else {
-          setSelection(walk.data.srcUri)
-        }
+      console.log('useEffect walk', activeWalk)
+      if (typeof walk.data.srcUri === 'string') {
+        buildWalk(walk.data)
+      } else {
+        setSelection(walk.data.srcUri)
       }
     }
     _setup()
@@ -266,6 +226,7 @@ const VideoControl = () => {
   }, [progress, userPrompt, isLocal])
 
   const closeControls = useCallback(() => {
+    clearPhotoCheckpoint()
     setSelection(false)
     dispatch(StartWalk.action(false))
   }, [dispatch])

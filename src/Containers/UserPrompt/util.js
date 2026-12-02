@@ -5,58 +5,89 @@ import { PermissionsAndroid, Platform } from 'react-native'
 import { request, PERMISSIONS, RESULTS } from 'react-native-permissions'
 
 export const uploadPicture = ({ assets, postAction, onError, walk }) => {
-  const getLocationAndUpload = () => {
-    GeoLocation.getCurrentPosition(
-      async position => {
-        const coordinate = new firestore.GeoPoint(
-          position.coords.latitude,
-          position.coords.longitude,
-        )
-        const date = firestore.Timestamp.now()
-
-        const fileName = `${position.coords.latitude}_${
-          position.coords.longitude
-        }_${date.valueOf()}`
-        const suffix = assets[0].type.split('/')[1]
-        const storagePath = `/images/${walk.data.id}/${fileName}.${suffix}`
-        const storageRef = storage().ref(storagePath)
-        console.log(assets[0])
-        console.log(storagePath)
-        postAction()
-        try {
-          await storageRef.putFile(assets[0].uri)
-          const downloadURL = `https://thewalks-cdn.ai-interaction.design${storagePath}`
-          await firestore()
-            .collection(walk.data.id)
-            .doc(fileName)
-            .set({
-              image: {
-                storagePath,
-                uri: downloadURL,
-                width: assets[0].width,
-                height: assets[0].height,
-                type: assets[0].type,
-              },
-              coordinate,
-              date,
-            })
-        } catch (e) {
-          onError && onError(e)
-        }
-      },
-      error => {
-        console.log(error)
-        onError && onError(error)
-      },
-      { timeout: 10000 },
-    )
+  let completed = false
+  const finishOnce = fn => {
+    if (completed) {
+      return
+    }
+    completed = true
+    fn && fn()
   }
-  permissionsGeoLocation().then(getLocationAndUpload)
+
+  const getLocationAndUpload = () => {
+    try {
+      GeoLocation.getCurrentPosition(
+        async position => {
+          const coordinate = new firestore.GeoPoint(
+            position.coords.latitude,
+            position.coords.longitude,
+          )
+          const date = firestore.Timestamp.now()
+
+          const fileName = `${position.coords.latitude}_${
+            position.coords.longitude
+          }_${date.valueOf()}`
+          const mimeType = assets?.[0]?.type || 'image/jpeg'
+          const suffix = mimeType.split('/')[1] || 'jpg'
+          const storagePath = `/images/${walk.data.id}/${fileName}.${suffix}`
+          const storageRef = storage().ref(storagePath)
+          finishOnce(postAction)
+          try {
+            await storageRef.putFile(assets[0].uri)
+            const downloadURL = `https://thewalks-cdn.ai-interaction.design${storagePath}`
+            await firestore()
+              .collection(walk.data.id)
+              .doc(fileName)
+              .set({
+                image: {
+                  storagePath,
+                  uri: downloadURL,
+                  width: assets[0].width,
+                  height: assets[0].height,
+                  type: mimeType,
+                },
+                coordinate,
+                date,
+              })
+          } catch (e) {
+            console.warn('Upload failed:', e)
+          }
+        },
+        error => {
+          console.log(error)
+          finishOnce(() => onError && onError(error))
+        },
+        { timeout: 10000, enableHighAccuracy: false, maximumAge: 60000 },
+      )
+    } catch (e) {
+      console.warn('GeoLocation error:', e)
+      finishOnce(() => onError && onError(e))
+    }
+  }
+
+  permissionsGeoLocation()
+    .then(granted => {
+      if (granted === false || !walk?.data?.id || !assets?.[0]?.uri) {
+        finishOnce(() => onError && onError(new Error('Location unavailable')))
+        return
+      }
+      getLocationAndUpload()
+    })
+    .catch(err => {
+      console.warn('Location permission error:', err)
+      finishOnce(() => onError && onError(err))
+    })
 }
 
 export const permissionsGeoLocation = async () => {
   if (Platform.OS === 'android') {
-    await PermissionsAndroid.request(
+    const alreadyGranted = await PermissionsAndroid.check(
+      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+    )
+    if (alreadyGranted) {
+      return true
+    }
+    const result = await PermissionsAndroid.request(
       PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
       {
         title: 'The Walks App Location Permission',
@@ -68,8 +99,10 @@ export const permissionsGeoLocation = async () => {
         buttonPositive: 'OK',
       },
     )
+    return result === PermissionsAndroid.RESULTS.GRANTED
   } else {
-    await GeoLocation.requestAuthorization('whenInUse')
+    const status = await GeoLocation.requestAuthorization('whenInUse')
+    return status === 'granted' || status === 'restricted'
   }
 }
 

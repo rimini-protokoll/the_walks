@@ -28,7 +28,8 @@ public class MainActivity extends ReactActivity {
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
-      super.onCreate(savedInstanceState);
+      // Pass null to avoid react-native-screens fragment state mismatch after Activity recreation
+      super.onCreate(null);
       hideNavigationBar();
   }
 

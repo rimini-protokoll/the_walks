@@ -43,5 +43,13 @@ export default {
     if (typeof payload.setup !== 'undefined') {
       state.setup = payload.setup
     }
+
+    if (typeof payload.selectedMediaId !== 'undefined') {
+      state.selectedMediaId = payload.selectedMediaId
+    }
+
+    if (typeof payload.restored !== 'undefined') {
+      state.restored = payload.restored
+    }
   },
 }

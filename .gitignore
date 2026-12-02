@@ -75,6 +75,7 @@ builds/*
 !builds/*Standard*.apk
 *TheWalks-Pro*
 scripts/deploy_*.sh
+exports/
 .cxx/
 **/android/app/.cxx/
 

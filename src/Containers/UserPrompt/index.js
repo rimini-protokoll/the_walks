@@ -21,6 +21,10 @@ import { useNetInfo } from '@react-native-community/netinfo'
 import TrackPlayer, { RepeatMode } from 'react-native-track-player'
 import ActivityIndicator from '@/Components/ActivityIndicator'
 import CompleteWalk from '@/Store/Walks/CompleteWalk'
+import {
+  savePhotoCheckpoint,
+  clearPhotoCheckpoint,
+} from '@/Utils/walkQueue'
 
 const IndexUserPromptContainer = ({ navigation }) => {
   const { Common, Fonts, Gutters, Layout, Colors } = useTheme()
@@ -76,9 +80,18 @@ const IndexUserPromptContainer = ({ navigation }) => {
     }
   }, [userPrompt?.isLast, userPrompt?.parentId, userPrompt?.activeWalk, dispatch])
 
-  const picture = action => {
+  const selectedMediaId = useSelector(state => state.player.selectedMediaId)
+
+  const picture = async action => {
     const postAction = actions[action.postAction] || actions.continue
     setIsLoading(true)
+    if (walk?.data?.id && userPrompt) {
+      await savePhotoCheckpoint({
+        walkId: walk.data.id,
+        selectedMediaId: selectedMediaId || null,
+        promptIndex: userPrompt.index,
+      })
+    }
     // Stop the looping prompt audio and release repeat before opening the camera. On
     // iOS the camera claims the audio session, and leaving track-player looping under
     // RepeatMode.Track while it does so can hang the app. resumeWalk() restarts audio
@@ -93,6 +106,7 @@ const IndexUserPromptContainer = ({ navigation }) => {
         quality: 0.7,
       },
       ({ didCancel, errorCode, errorMessage, assets }) => {
+        clearPhotoCheckpoint()
         if (didCancel) {
           setIsLoading(false)
         } else if (errorCode || !assets) {
@@ -129,6 +143,7 @@ const IndexUserPromptContainer = ({ navigation }) => {
   }, [userPrompt])
 
   const advancePrologueOrResume = useCallback(async () => {
+    clearPhotoCheckpoint()
     if (userPrompt?.isPrologue && !userPrompt.isLastPrologue) {
       // Step sequentially to the next prologue setup prompt without playing audio
       const nextIndex =
@@ -173,13 +188,17 @@ const IndexUserPromptContainer = ({ navigation }) => {
     }
 
     // Normal mid-walk prompt
-    await resumeWalk()
-    dispatch(UserPrompt.action(false))
-    dispatch(ChangePlayer.action({ paused: false, position: null }))
-    setIsLoading(false)
     if (userPrompt?.isLast) {
-      console.log('userPrompt.isLast')
+      await TrackPlayer.setRepeatMode(RepeatMode.Off)
+      await TrackPlayer.pause()
+      dispatch(UserPrompt.action(false))
       dispatch(StartWalk.action(false))
+      setIsLoading(false)
+    } else {
+      await resumeWalk()
+      dispatch(UserPrompt.action(false))
+      dispatch(ChangePlayer.action({ paused: false, position: null }))
+      setIsLoading(false)
     }
     navigation.reset({
       index: 0,
@@ -198,6 +217,7 @@ const IndexUserPromptContainer = ({ navigation }) => {
   }, [userPrompt, prologues, dispatch, navigation, resumeWalk, walk])
 
   const map = () => {
+    clearPhotoCheckpoint()
     dispatch(UserPrompt.action(false))
     if (userPrompt?.isLast) {
       dispatch(StartWalk.action(false))

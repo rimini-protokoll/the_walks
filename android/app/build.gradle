@@ -87,8 +87,8 @@ android {
     defaultConfig {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 44
-        versionName "5.0.6"
+        versionCode 45
+        versionName "5.0.7"
         manifestPlaceholders = [googleMapApiKey: googleMapApiKey]
 
         ndk {
@@ -173,3 +173,7 @@ dependencies {
 
 apply plugin: "com.google.gms.google-services"
 apply plugin: "com.google.firebase.crashlytics"
+
+tasks.matching { it.name.startsWith("uploadCrashlyticsMappingFile") }.configureEach {
+    enabled = false
+}

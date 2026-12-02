@@ -25,6 +25,26 @@ import StartWalk from '@/Store/Player/StartWalk'
 // second event cannot double-fire the same prompt during the awaits.
 let firing = false
 
+async function triggerPrompt(activeWalk, prompt, skipToPromptTrack) {
+  firing = true
+  try {
+    await TrackPlayer.setRepeatMode(RepeatMode.Track)
+    if (skipToPromptTrack) {
+      await TrackPlayer.skipToNext()
+    }
+    TrackPlayer.setVolume(1)
+    await TrackPlayer.play()
+    store.dispatch(ChangeWalk.action(activeWalk))
+    store.dispatch(UserPrompt.action(prompt))
+    navigateAndReset([
+      { name: 'Main', state: { routes: [{ name: 'walk.action' }] } },
+    ])
+    Vibration.vibrate(500)
+  } finally {
+    firing = false
+  }
+}
+
 module.exports = async function () {
   TrackPlayer.addEventListener(Event.RemotePlay, () => TrackPlayer.play())
   TrackPlayer.addEventListener(Event.RemotePause, () => TrackPlayer.pause())
@@ -52,11 +72,7 @@ module.exports = async function () {
       store.getState().player
     const activePrompts =
       midWalkPrompts && midWalkPrompts.length ? midWalkPrompts : prompts || []
-    if (!activeWalk || !activePrompts.length) {
-      return
-    }
-    if (userPrompt) {
-      // A prompt is already showing.
+    if (!activeWalk || !activePrompts.length || userPrompt) {
       return
     }
     if (event.track == null || event.track % 2 !== 0) {
@@ -67,21 +83,33 @@ module.exports = async function () {
     if (!prompt || event.position < prompt.triggerTime) {
       return
     }
+    await triggerPrompt(activeWalk, prompt, true)
+  })
 
-    firing = true
-    try {
-      await TrackPlayer.setRepeatMode(RepeatMode.Track)
-      await TrackPlayer.skipToNext()
-      TrackPlayer.setVolume(1)
-      await TrackPlayer.play()
-      store.dispatch(ChangeWalk.action(activeWalk))
-      store.dispatch(UserPrompt.action(prompt))
-      navigateAndReset([
-        { name: 'Main', state: { routes: [{ name: 'walk.action' }] } },
-      ])
-      Vibration.vibrate(500)
-    } finally {
-      firing = false
+  // Fallback for tracks whose audio file ends before PlaybackProgressUpdated hits
+  // triggerTime (e.g. en_eeJee2ke ending at 996s vs triggerTime 1027, or <1s margins):
+  // when ExoPlayer/AVPlayer naturally advances from even segment 2k into odd prompt 2k+1,
+  // still activate RepeatMode.Track and display the prompt instead of skipping past it.
+  TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, async event => {
+    if (firing) {
+      return
+    }
+    const { activeWalk, userPrompt, setup, midWalkPrompts, prompts } =
+      store.getState().player
+    if (setup || userPrompt || !activeWalk) {
+      return
+    }
+    if (
+      event.lastIndex != null &&
+      event.lastIndex % 2 === 0 &&
+      event.index === event.lastIndex + 1
+    ) {
+      const activePrompts =
+        midWalkPrompts && midWalkPrompts.length ? midWalkPrompts : prompts || []
+      const prompt = activePrompts[event.lastIndex / 2]
+      if (prompt) {
+        await triggerPrompt(activeWalk, prompt, false)
+      }
     }
   })
 
